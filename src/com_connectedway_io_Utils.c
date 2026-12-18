@@ -110,25 +110,86 @@ jchar2tchar (const jchar *jstr, jsize len)
   return (tstr) ;
 }
 
+/*
+ * Convert a Java UTF-16 string (jchar array) to a NUL-terminated UTF-8
+ * char buffer. Handles surrogate pairs; unpaired surrogates pass through
+ * as U+D8xx / U+DCxx. The returned buffer is heap-allocated by ofc_malloc
+ * and must be freed by the caller.
+ *
+ * Previously this was `*pstr++ = (OFC_CHAR) *pjstr++`, which silently
+ * truncated UTF-16 code units to a single byte and produced Latin-1 rather
+ * than UTF-8 for any non-ASCII input. That corrupted every non-ASCII Kerberos
+ * principal and NTLM password entered via a Java UI before the native stack
+ * ever saw it.
+ */
 OFC_CHAR *
 jchar2char (const jchar *jstr, jsize len)
 {
   OFC_CHAR *str ;
-  OFC_INT i ;
-  const jchar *pjstr ;
-  OFC_CHAR *pstr ;
+  jsize i ;
+  OFC_SIZET out ;
 
   str = OFC_NULL ;
   if (jstr != OFC_NULL)
     {
-      str = ofc_malloc ((len + 1) * sizeof (OFC_CHAR)) ;
-      pstr = str ;
-      pjstr = jstr ;
-      for (i = 0 ; i < len ; i++)
+      /* Worst case is 3 UTF-8 bytes per BMP code unit (U+0800..U+FFFF).
+       * Surrogate pairs (2 code units) decode to 4 UTF-8 bytes, which is
+       * still bounded by len * 3. */
+      str = ofc_malloc ((OFC_SIZET)len * 3 + 1) ;
+      if (str != OFC_NULL)
 	{
-	  *pstr++ = (OFC_CHAR) *pjstr++ ;
+	  out = 0 ;
+	  i = 0 ;
+	  while (i < len)
+	    {
+	      OFC_UINT32 cp ;
+	      OFC_UINT32 u = (OFC_UINT32) jstr[i] ;
+
+	      if (u >= 0xD800 && u <= 0xDBFF && i + 1 < len)
+		{
+		  OFC_UINT32 lo = (OFC_UINT32) jstr[i + 1] ;
+		  if (lo >= 0xDC00 && lo <= 0xDFFF)
+		    {
+		      cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00) ;
+		      i += 2 ;
+		    }
+		  else
+		    {
+		      cp = u ;
+		      i += 1 ;
+		    }
+		}
+	      else
+		{
+		  cp = u ;
+		  i += 1 ;
+		}
+
+	      if (cp < 0x80)
+		{
+		  str[out++] = (OFC_CHAR) cp ;
+		}
+	      else if (cp < 0x800)
+		{
+		  str[out++] = (OFC_CHAR) (0xC0 | (cp >> 6)) ;
+		  str[out++] = (OFC_CHAR) (0x80 | (cp & 0x3F)) ;
+		}
+	      else if (cp < 0x10000)
+		{
+		  str[out++] = (OFC_CHAR) (0xE0 | (cp >> 12)) ;
+		  str[out++] = (OFC_CHAR) (0x80 | ((cp >> 6) & 0x3F)) ;
+		  str[out++] = (OFC_CHAR) (0x80 | (cp & 0x3F)) ;
+		}
+	      else
+		{
+		  str[out++] = (OFC_CHAR) (0xF0 | (cp >> 18)) ;
+		  str[out++] = (OFC_CHAR) (0x80 | ((cp >> 12) & 0x3F)) ;
+		  str[out++] = (OFC_CHAR) (0x80 | ((cp >> 6) & 0x3F)) ;
+		  str[out++] = (OFC_CHAR) (0x80 | (cp & 0x3F)) ;
+		}
+	    }
+	  str[out] = '\0' ;
 	}
-      *pstr = '\0' ;
     }
   return (str) ;
 }
